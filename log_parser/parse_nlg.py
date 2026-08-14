@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""Convert NURA .NLG flight log frames into readable CSV and JSON files."""
+"""Parse NURA SD/QSPI/plain flight logs into one readable CSV per input."""
 
 from __future__ import annotations
 
 import argparse
 import csv
-import json
 import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
-from decode_flight_log import extract_flash_journal, extract_sd_blocks  # noqa: E402
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import decode_flight_log as container_decoder  # noqa: E402
 
 
 FRAME_MAGIC = 0x4E4C
+FRAME_MAGIC_BYTES = struct.pack("<H", FRAME_MAGIC)
 FRAME_VERSION = 1
 MAX_FRAME_BYTES = 256
 
@@ -55,6 +56,7 @@ EVENT_IDS = {
     4: "STORAGE_FAULT",
 }
 
+# Must stay in the exact enum order from missions/flight/flight_trace.h.
 DECISION_KINDS = {
     0: "NONE",
     1: "LAUNCH_ACCEL",
@@ -64,8 +66,9 @@ DECISION_KINDS = {
     5: "APOGEE_TIMER",
     6: "BARO_FAULT_TILT",
     7: "FORCE_DEPLOY",
-    8: "MAIN_DEPLOY",
-    9: "LANDING",
+    8: "BENCH_RESET",
+    9: "MAIN_DEPLOY",
+    10: "LANDING",
 }
 
 DECISION_RESULTS = {
@@ -98,7 +101,7 @@ FAST_FLAG_BITS = {
 }
 
 GPS_FLAG_BITS = {
-    1 << 0: "GPS_UPDATED",
+    1 << 0: "GPS_VALID",
     1 << 1: "GPS_FIX",
 }
 
@@ -109,6 +112,118 @@ HEALTH_FLAG_BITS = {
     1 << 3: "PYRO_CONTINUITY_OK",
     1 << 4: "DEPLOY_FIRED",
 }
+
+BARO_FAULT_FLAG_BITS = {
+    1 << 0: "READ_FAIL",
+    1 << 1: "STALE",
+    1 << 2: "BAD_VALUE",
+    1 << 3: "STUCK",
+}
+
+BASE_COLUMNS = [
+    "row_kind",
+    "source_file",
+    "source_path",
+    "container_format",
+    "container_session_id",
+    "valid_container_blocks",
+    "container_stop_reason",
+    "logical_stream_bytes",
+    "parse_status",
+    "torn_tail_bytes",
+    "skipped_corrupt_bytes",
+    "crc_failures",
+    "structure_failures",
+    "sequence_discontinuities",
+    "offset",
+    "sequence",
+    "timestamp_ms",
+    "timestamp_s",
+    "record_type_id",
+    "record_type",
+    "payload_length",
+    "crc_hex",
+]
+
+PAYLOAD_COLUMNS = [
+    "state_id",
+    "state",
+    "flags_raw",
+    "flags",
+    "health_flags_raw",
+    "health_flags",
+    "decision_seq",
+    "low_imu_updated_ms",
+    "low_accel_x_g",
+    "low_accel_y_g",
+    "low_accel_z_g",
+    "low_gyro_x_dps",
+    "low_gyro_y_dps",
+    "low_gyro_z_dps",
+    "roll_deg",
+    "pitch_deg",
+    "yaw_deg",
+    "tilt_deg",
+    "high_g_updated_ms",
+    "high_raw_x",
+    "high_raw_y",
+    "high_raw_z",
+    "high_accel_x_g",
+    "high_accel_y_g",
+    "high_accel_z_g",
+    "baro_updated_ms",
+    "pressure_pa",
+    "raw_altitude_m",
+    "filtered_altitude_m",
+    "battery_mv",
+    "gps_flags_raw",
+    "gps_flags",
+    "mag_updated_ms",
+    "mag_raw_x",
+    "mag_raw_y",
+    "mag_raw_z",
+    "mag_x_ut",
+    "mag_y_ut",
+    "mag_z_ut",
+    "gps_updated_ms",
+    "latitude_deg",
+    "longitude_deg",
+    "gps_altitude_m",
+    "gps_speed_mps",
+    "gps_course_deg",
+    "gps_hdop",
+    "gps_satellites",
+    "gps_chars_processed",
+    "gps_passed_checksum",
+    "gps_failed_checksum",
+    "baro_fault_flags",
+    "baro_faults",
+    "baro_consecutive_read_fail_count",
+    "baro_consecutive_bad_value_count",
+    "baro_total_bad_value_count",
+    "event_id",
+    "event",
+    "previous_state_id",
+    "previous_state",
+    "current_state_id",
+    "current_state",
+    "reserved",
+    "data0",
+    "data1",
+    "kind_id",
+    "kind",
+    "result_id",
+    "result",
+    "count0",
+    "count1",
+    "reason_raw",
+    "reason",
+    "value0",
+    "value1",
+    "value2",
+    "value3",
+    "payload_hex",
+]
 
 
 @dataclass
@@ -121,6 +236,42 @@ class ParsedFrame:
     payload_length: int
     crc: int
     payload: dict[str, Any]
+
+
+@dataclass
+class ContainerResult:
+    stream: bytes
+    format_name: str
+    session_id: int | None = None
+    valid_blocks: int = 0
+    stop_reason: str = "physical_eof"
+    empty_preallocated: bool = False
+    damaged: bool = False
+
+
+@dataclass
+class ParseDiagnostics:
+    torn_tail_bytes: int = 0
+    skipped_corrupt_bytes: int = 0
+    crc_failures: int = 0
+    structure_failures: int = 0
+    sequence_discontinuities: int = 0
+
+    def status(self, container: ContainerResult, frame_count: int) -> str:
+        if container.empty_preallocated:
+            return "EMPTY_PREALLOCATED"
+        statuses: list[str] = []
+        if container.damaged:
+            statuses.append("CONTAINER_DAMAGE")
+        if self.crc_failures or self.structure_failures or self.skipped_corrupt_bytes:
+            statuses.append("RECOVERED_CORRUPTION")
+        if self.torn_tail_bytes:
+            statuses.append("RECOVERED_TORN_TAIL")
+        if self.sequence_discontinuities:
+            statuses.append("SEQUENCE_DISCONTINUITY")
+        if frame_count == 0:
+            statuses.append("NO_VALID_FRAMES")
+        return "|".join(statuses) if statuses else "OK"
 
 
 def bit_names(value: int, table: dict[int, str]) -> str:
@@ -264,6 +415,7 @@ def parse_slow(payload: bytes) -> dict[str, Any]:
         "gps_passed_checksum": gps_passed_checksum,
         "gps_failed_checksum": gps_failed_checksum,
         "baro_fault_flags": baro_fault_flags,
+        "baro_faults": bit_names(baro_fault_flags, BARO_FAULT_FLAG_BITS),
         "baro_consecutive_read_fail_count": baro_consecutive_read_fail_count,
         "baro_consecutive_bad_value_count": baro_consecutive_bad_value_count,
         "baro_total_bad_value_count": baro_total_bad_value_count,
@@ -328,46 +480,81 @@ PAYLOAD_PARSERS = {
 }
 
 
-def parse_nlg(data: bytes) -> list[ParsedFrame]:
+def next_frame_magic(data: bytes, offset: int) -> int:
+    return data.find(FRAME_MAGIC_BYTES, offset)
+
+
+def skip_to_next_frame(data: bytes, offset: int, diagnostics: ParseDiagnostics) -> int | None:
+    next_offset = next_frame_magic(data, offset + 1)
+    if next_offset < 0:
+        diagnostics.skipped_corrupt_bytes += len(data) - offset
+        return None
+    diagnostics.skipped_corrupt_bytes += next_offset - offset
+    return next_offset
+
+
+def parse_frame_stream(data: bytes) -> tuple[list[ParsedFrame], ParseDiagnostics]:
     frames: list[ParsedFrame] = []
+    diagnostics = ParseDiagnostics()
     offset = 0
+    previous_sequence: int | None = None
+
     while offset < len(data):
-        if len(data) - offset < HEADER_STRUCT.size:
-            raise ValueError(f"torn frame header at byte offset {offset}")
+        remaining = len(data) - offset
+        if remaining < HEADER_STRUCT.size:
+            diagnostics.torn_tail_bytes = remaining
+            break
 
         magic, version, record_type_id, payload_length, sequence, timestamp_ms = HEADER_STRUCT.unpack_from(data, offset)
-        if magic != FRAME_MAGIC:
-            raise ValueError(f"bad frame magic 0x{magic:04x} at byte offset {offset}")
-        if version != FRAME_VERSION:
-            raise ValueError(f"unsupported frame version {version} at byte offset {offset}")
+        if magic != FRAME_MAGIC or version != FRAME_VERSION:
+            diagnostics.structure_failures += 1
+            next_offset = skip_to_next_frame(data, offset, diagnostics)
+            if next_offset is None:
+                break
+            offset = next_offset
+            continue
 
         frame_length = HEADER_STRUCT.size + payload_length + 2
-        if frame_length > MAX_FRAME_BYTES:
-            raise ValueError(f"frame too long ({frame_length} bytes) at byte offset {offset}")
-        if offset + frame_length > len(data):
-            raise ValueError(f"torn frame body at byte offset {offset}")
+        parser_entry = PAYLOAD_PARSERS.get(record_type_id)
+        known_payload_mismatch = parser_entry is not None and payload_length != parser_entry[0].size
+        if frame_length > MAX_FRAME_BYTES or known_payload_mismatch:
+            diagnostics.structure_failures += 1
+            next_offset = skip_to_next_frame(data, offset, diagnostics)
+            if next_offset is None:
+                break
+            offset = next_offset
+            continue
+
+        if frame_length > remaining:
+            next_offset = next_frame_magic(data, offset + 2)
+            if next_offset < 0:
+                diagnostics.torn_tail_bytes = remaining
+                break
+            diagnostics.structure_failures += 1
+            diagnostics.skipped_corrupt_bytes += next_offset - offset
+            offset = next_offset
+            continue
 
         frame = data[offset : offset + frame_length]
         stored_crc = struct.unpack_from("<H", frame, frame_length - 2)[0]
         calculated_crc = crc16_ccitt(frame[:-2])
         if stored_crc != calculated_crc:
-            raise ValueError(
-                f"CRC mismatch at byte offset {offset}: stored=0x{stored_crc:04x}, calculated=0x{calculated_crc:04x}"
-            )
+            diagnostics.crc_failures += 1
+            next_offset = skip_to_next_frame(data, offset, diagnostics)
+            if next_offset is None:
+                break
+            offset = next_offset
+            continue
 
         payload = frame[HEADER_STRUCT.size : -2]
-        record_type = mapped_name(record_type_id, RECORD_TYPES)
-        parser_entry = PAYLOAD_PARSERS.get(record_type_id)
         if parser_entry is None:
             parsed_payload = {"payload_hex": payload.hex()}
         else:
-            expected_struct, payload_parser = parser_entry
-            if payload_length != expected_struct.size:
-                raise ValueError(
-                    f"{record_type} payload length mismatch at byte offset {offset}: "
-                    f"got {payload_length}, expected {expected_struct.size}"
-                )
-            parsed_payload = payload_parser(payload)
+            parsed_payload = parser_entry[1](payload)
+
+        if previous_sequence is not None and sequence != ((previous_sequence + 1) & 0xFFFFFFFF):
+            diagnostics.sequence_discontinuities += 1
+        previous_sequence = sequence
 
         frames.append(
             ParsedFrame(
@@ -375,31 +562,159 @@ def parse_nlg(data: bytes) -> list[ParsedFrame]:
                 sequence=sequence,
                 timestamp_ms=timestamp_ms,
                 record_type_id=record_type_id,
-                record_type=record_type,
+                record_type=mapped_name(record_type_id, RECORD_TYPES),
                 payload_length=payload_length,
                 crc=stored_crc,
                 payload=parsed_payload,
             )
         )
         offset += frame_length
-    return frames
+
+    return frames, diagnostics
 
 
-def unwrap_container(data: bytes) -> tuple[bytes, str]:
-    sd_stream = extract_sd_blocks(data)
-    if sd_stream is not None:
-        return sd_stream, "sd_block_journal_v1"
-    flash_stream = extract_flash_journal(data, 4096)
+def extract_sd_container(data: bytes) -> ContainerResult | None:
+    block_bytes = container_decoder.SD_BLOCK_BYTES
+    if len(data) < block_bytes:
+        return None
+
+    first = container_decoder.valid_sd_block(data[:block_bytes])
+    if first is None:
+        return None
+    if first[1] != 0 or first[2] != 0:
+        raise ValueError("SD journal does not begin at block sequence/stream offset zero")
+
+    session_id = first[0]
+    stream = bytearray()
+    expected_sequence = 0
+    expected_offset = 0
+    valid_blocks = 0
+    stop_reason = "physical_eof"
+    damaged = False
+
+    for base in range(0, len(data) - block_bytes + 1, block_bytes):
+        block = data[base : base + block_bytes]
+        valid = container_decoder.valid_sd_block(block)
+        if valid is None:
+            if block == bytes(block_bytes) or block == b"\xFF" * block_bytes:
+                stop_reason = "unused_preallocated_tail"
+            else:
+                stop_reason = f"invalid_block_at_{base}"
+                damaged = True
+            break
+
+        block_session, block_sequence, stream_offset, payload = valid
+        if block_session != session_id:
+            stop_reason = f"session_change_at_{base}"
+            damaged = True
+            break
+        if block_sequence != expected_sequence:
+            stop_reason = f"block_sequence_mismatch_at_{base}"
+            damaged = True
+            break
+        if stream_offset != expected_offset:
+            stop_reason = f"stream_offset_mismatch_at_{base}"
+            damaged = True
+            break
+
+        stream.extend(payload)
+        valid_blocks += 1
+        expected_sequence += 1
+        expected_offset += len(payload)
+
+    return ContainerResult(
+        stream=bytes(stream),
+        format_name="sd_block_journal_v1",
+        session_id=session_id,
+        valid_blocks=valid_blocks,
+        stop_reason=stop_reason,
+        damaged=damaged,
+    )
+
+
+def unwrap_container(data: bytes) -> ContainerResult:
+    sd_result = extract_sd_container(data)
+    if sd_result is not None:
+        return sd_result
+
+    probe = data[:4096]
+    if not data or (probe and (probe == bytes(len(probe)) or probe == b"\xFF" * len(probe))):
+        return ContainerResult(
+            stream=b"",
+            format_name="sd_preallocated_empty",
+            stop_reason="no_committed_sd_block",
+            empty_preallocated=True,
+        )
+
+    flash_stream = container_decoder.extract_flash_journal(data, 4096)
     if flash_stream is not None:
-        return flash_stream, "qspi_raw_journal_v1"
-    return data, "plain_nlg_stream_v1"
+        return ContainerResult(
+            stream=flash_stream,
+            format_name="qspi_raw_journal_v1",
+            stop_reason="journal_scan_complete",
+        )
+
+    if data.startswith(FRAME_MAGIC_BYTES):
+        return ContainerResult(
+            stream=data,
+            format_name="plain_nlg_stream_v1",
+            stop_reason="physical_eof",
+        )
+
+    raise ValueError("unknown log container: no valid SD, QSPI, or plain NLG header")
 
 
-def row_for_frame(frame: ParsedFrame) -> dict[str, Any]:
+def parse_status_row(
+    input_path: Path,
+    container: ContainerResult,
+    diagnostics: ParseDiagnostics,
+    status: str,
+) -> dict[str, Any]:
+    return {
+        "row_kind": "FILE_STATUS",
+        "source_file": input_path.name,
+        "source_path": str(input_path),
+        "container_format": container.format_name,
+        "container_session_id": f"0x{container.session_id:08X}" if container.session_id is not None else "",
+        "valid_container_blocks": container.valid_blocks,
+        "container_stop_reason": container.stop_reason,
+        "logical_stream_bytes": len(container.stream),
+        "parse_status": status,
+        "torn_tail_bytes": diagnostics.torn_tail_bytes,
+        "skipped_corrupt_bytes": diagnostics.skipped_corrupt_bytes,
+        "crc_failures": diagnostics.crc_failures,
+        "structure_failures": diagnostics.structure_failures,
+        "sequence_discontinuities": diagnostics.sequence_discontinuities,
+        "record_type": "NO_FRAMES",
+    }
+
+
+def row_for_frame(
+    frame: ParsedFrame,
+    input_path: Path,
+    container: ContainerResult,
+    diagnostics: ParseDiagnostics,
+    status: str,
+) -> dict[str, Any]:
     row = {
+        "row_kind": "FRAME",
+        "source_file": input_path.name,
+        "source_path": str(input_path),
+        "container_format": container.format_name,
+        "container_session_id": f"0x{container.session_id:08X}" if container.session_id is not None else "",
+        "valid_container_blocks": container.valid_blocks,
+        "container_stop_reason": container.stop_reason,
+        "logical_stream_bytes": len(container.stream),
+        "parse_status": status,
+        "torn_tail_bytes": diagnostics.torn_tail_bytes,
+        "skipped_corrupt_bytes": diagnostics.skipped_corrupt_bytes,
+        "crc_failures": diagnostics.crc_failures,
+        "structure_failures": diagnostics.structure_failures,
+        "sequence_discontinuities": diagnostics.sequence_discontinuities,
         "offset": frame.offset,
         "sequence": frame.sequence,
         "timestamp_ms": frame.timestamp_ms,
+        "timestamp_s": frame.timestamp_ms / 1000.0,
         "record_type_id": frame.record_type_id,
         "record_type": frame.record_type,
         "payload_length": frame.payload_length,
@@ -410,101 +725,126 @@ def row_for_frame(frame: ParsedFrame) -> dict[str, Any]:
 
 
 def write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
-    if not rows:
-        path.write_text("", encoding="utf-8")
-        return
-
-    fieldnames: list[str] = []
-    seen: set[str] = set()
+    fieldnames = BASE_COLUMNS + PAYLOAD_COLUMNS
+    seen = set(fieldnames)
     for row in rows:
         for key in row:
             if key not in seen:
                 fieldnames.append(key)
                 seen.add(key)
 
-    with path.open("w", newline="", encoding="utf-8") as file:
+    with path.open("w", newline="", encoding="utf-8-sig") as file:
         writer = csv.DictWriter(file, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
 
-def default_output_dir(input_path: Path) -> Path:
-    return input_path.with_suffix("").with_name(f"{input_path.stem}_parsed")
+def mounted_log_candidates(file_name: str) -> list[Path]:
+    media_root = Path("/run/media")
+    if not media_root.exists():
+        return []
+    candidates: list[Path] = []
+    for log_dir in media_root.glob("*/*/NURA_LOG"):
+        candidate = log_dir / file_name
+        if candidate.is_file():
+            candidates.append(candidate.resolve())
+    return sorted(set(candidates))
+
+
+def resolve_input(value: str) -> Path:
+    path = Path(value).expanduser()
+    if path.exists():
+        return path.resolve()
+
+    names = [path.name]
+    if path.suffix == "":
+        names.append(f"{path.name}.NLG")
+    candidates: list[Path] = []
+    for name in names:
+        candidates.extend(mounted_log_candidates(name))
+    candidates = sorted(set(candidates))
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        matches = ", ".join(str(candidate) for candidate in candidates)
+        raise ValueError(f"ambiguous mounted filename {value!r}: {matches}")
+    raise FileNotFoundError(value)
+
+
+def expand_inputs(values: Iterable[str]) -> list[Path]:
+    inputs: list[Path] = []
+    for value in values:
+        path = resolve_input(value)
+        if path.is_dir():
+            inputs.extend(sorted(item.resolve() for item in path.glob("*.NLG") if item.is_file()))
+        else:
+            inputs.append(path)
+
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for path in inputs:
+        if path not in seen:
+            unique.append(path)
+            seen.add(path)
+    if not unique:
+        raise ValueError("no .NLG files found")
+    return unique
+
+
+def parse_file(input_path: Path, output_dir: Path) -> tuple[Path, int, str]:
+    input_data = input_path.read_bytes()
+    container = unwrap_container(input_data)
+    frames, diagnostics = parse_frame_stream(container.stream)
+    status = diagnostics.status(container, len(frames))
+    rows = [row_for_frame(frame, input_path, container, diagnostics, status) for frame in frames]
+    if not rows:
+        rows.append(parse_status_row(input_path, container, diagnostics, status))
+
+    output_path = output_dir / f"{input_path.stem}.csv"
+    write_csv(output_path, rows)
+    return output_path, len(frames), status
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Parse NURA .NLG binary flight logs into readable files.")
-    parser.add_argument("input", type=Path, help="Path to a .NLG file.")
-    parser.add_argument(
-        "-o",
-        "--out-dir",
-        type=Path,
-        help="Output directory. Defaults to <input_stem>_parsed beside the input file.",
+    parser = argparse.ArgumentParser(
+        description="Parse NURA .NLG files. CSV files default to this script's directory."
     )
     parser.add_argument(
-        "--no-split",
-        action="store_true",
-        help="Only write combined files, not per-record-type CSV files.",
+        "inputs",
+        nargs="+",
+        help="One or more .NLG filenames, paths, or a NURA_LOG directory.",
+    )
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=Path,
+        default=SCRIPT_DIR,
+        help="CSV destination (default: parser script directory).",
     )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    input_path = args.input
-    out_dir = args.out_dir or default_output_dir(input_path)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = args.output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    input_data = input_path.read_bytes()
-    data, container_format = unwrap_container(input_data)
-    frames = parse_nlg(data)
-    rows = [row_for_frame(frame) for frame in frames]
+    try:
+        inputs = expand_inputs(args.inputs)
+    except (FileNotFoundError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
 
-    write_csv(out_dir / "frames.csv", rows)
-    (out_dir / "frames.json").write_text(
-        json.dumps(rows, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    failures = 0
+    for input_path in inputs:
+        try:
+            output_path, frame_count, status = parse_file(input_path, output_dir)
+            print(f"{input_path.name}: {frame_count} frames, {status} -> {output_path}")
+        except (OSError, ValueError, struct.error) as error:
+            failures += 1
+            print(f"ERROR {input_path}: {error}", file=sys.stderr)
 
-    record_counts: dict[str, int] = {}
-    for frame in frames:
-        record_counts[frame.record_type] = record_counts.get(frame.record_type, 0) + 1
-
-    summary = {
-        "input": str(input_path),
-        "input_bytes": len(input_data),
-        "logical_stream_bytes": len(data),
-        "container_format": container_format,
-        "frames": len(frames),
-        "first_sequence": frames[0].sequence if frames else None,
-        "last_sequence": frames[-1].sequence if frames else None,
-        "first_timestamp_ms": frames[0].timestamp_ms if frames else None,
-        "last_timestamp_ms": frames[-1].timestamp_ms if frames else None,
-        "record_counts": record_counts,
-        "outputs": {
-            "frames_csv": str(out_dir / "frames.csv"),
-            "frames_json": str(out_dir / "frames.json"),
-        },
-    }
-
-    if not args.no_split:
-        for record_type in sorted(record_counts):
-            type_rows = [row for row in rows if row["record_type"] == record_type]
-            file_name = f"{record_type.lower()}.csv"
-            write_csv(out_dir / file_name, type_rows)
-            summary["outputs"][file_name.removesuffix(".csv")] = str(out_dir / file_name)
-
-    summary["outputs"]["summary_json"] = str(out_dir / "summary.json")
-    (out_dir / "summary.json").write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-    print(f"Parsed {len(frames)} frames from {input_path}")
-    print(f"Wrote {out_dir}")
-    for record_type, count in sorted(record_counts.items()):
-        print(f"  {record_type}: {count}")
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

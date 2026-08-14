@@ -23,27 +23,10 @@
   <component name="ChangeListManager">
     <list default="true" id="e3a7e141-3ff8-4808-b9bf-9797c33ef8a5" name="Changes" comment="GPS baud rate 관련 수">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/flight_logging_v1.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/flight_logging_v1.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/flight_state_machine_v1.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/flight_state_machine_v1.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/ground_receiver_telemetry_v1.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/ground_receiver_telemetry_v1.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/nura_lora_packet_protocol_v1.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/nura_lora_packet_protocol_v1.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/pcb_first_power_bringup_checklist.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/pcb_first_power_bringup_checklist.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/documents/sensor_teensy_hardware_report_KR.md" beforeDir="false" afterPath="$PROJECT_DIR$/documents/sensor_teensy_hardware_report_KR.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/include/nura_constants.h" beforeDir="false" afterPath="$PROJECT_DIR$/include/nura_constants.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/log_parser/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/log_parser/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/log_parser/parse_nlg.py" beforeDir="false" afterPath="$PROJECT_DIR$/log_parser/parse_nlg.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/pcb/.history" beforeDir="false" afterPath="$PROJECT_DIR$/pcb/.history" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/pcb/avionics_final_260706.kicad_pro" beforeDir="false" afterPath="$PROJECT_DIR$/pcb/avionics_final_260706.kicad_pro" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/pcb_old_version/.history" beforeDir="false" afterPath="$PROJECT_DIR$/pcb_old_version/.history" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/platformio.ini" beforeDir="false" afterPath="$PROJECT_DIR$/platformio.ini" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/protocol/include/nura_protocol_v1_lite.h" beforeDir="false" afterPath="$PROJECT_DIR$/protocol/include/nura_protocol_v1_lite.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/app/flight_controller_app.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/app/flight_controller_app.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/logging/sd_flight_log_storage.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/logging/sd_flight_log_storage.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/missions/flight/fsm_task.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/missions/flight/fsm_task.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/missions/flight/fsm_task.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/missions/flight/fsm_task.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/missions/telemetry/telemetry_task.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/src/missions/telemetry/telemetry_task.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/missions/telemetry/telemetry_task.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/missions/telemetry/telemetry_task.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/state/flight_state.h" beforeDir="false" afterPath="$PROJECT_DIR$/src/state/flight_state.h" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/test/fsm_replay/flight_state_machine_replay.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/test/fsm_replay/flight_state_machine_replay.cpp" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/test/protocol/protocol_frame_tests.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/test/protocol/protocol_frame_tests.cpp" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
